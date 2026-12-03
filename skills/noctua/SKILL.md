@@ -153,6 +153,22 @@ Search by title
 barista list-models --title "immune"
 ```
 
+## Giving the curator a link to a model
+
+Whenever you show a curator a model (after creating it, after an edit, in a
+summary or a session log), the link opens the **Visual Pathway Editor (VPE)**:
+
+```
+http://noctua-dev.berkeleybop.org/workbench/noctua-visual-pathway-editor/?model_id=gomodel%3A<model-id>
+```
+
+The colon after `gomodel` is written `%3A`. Curators here work in the VPE, so
+do not give a graph editor link (a path that begins `/editor/graph/`), and do
+not compose any other Noctua URL from memory. Models built through this skill
+are on noctua-dev, so the host is `noctua-dev.berkeleybop.org`; a production
+model being reviewed read-only (the `gocam-review` skill) has the same path on
+`noctua.geneontology.org`.
+
 ## IMPORTANT — noctua-dev is a proving ground, not a save
 
 **Do not tell the user their work is safe because it is on noctua-dev.** The dev

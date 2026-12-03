@@ -1,6 +1,7 @@
 """Agent Skills reference validation plus the rules in CLAUDE.md."""
 
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -86,6 +87,24 @@ class SkillValidationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             return validate_skill(directory)
+
+
+GRAPH_EDITOR_LINK = re.compile(r"https?://[^\s)\]>\"'`]*/editor/graph/")
+
+
+class ModelLinkTests(unittest.TestCase):
+    def test_skill_text_has_no_graph_editor_links(self):
+        documents = sorted(SKILLS.rglob("*.md"))
+        self.assertTrue(documents, "No skill documents found")
+        for document in documents:
+            with self.subTest(document=str(document.relative_to(SKILLS))):
+                text = document.read_text(encoding="utf-8")
+                self.assertEqual(GRAPH_EDITOR_LINK.findall(text), [])
+
+    def test_pattern_matches_a_graph_editor_link(self):
+        link = "http://noctua-dev.berkeleybop.org/editor/graph/gomodel:0000000000000000"
+        self.assertTrue(GRAPH_EDITOR_LINK.search(f"URL: {link}"))
+        self.assertFalse(GRAPH_EDITOR_LINK.search("a path that begins `/editor/graph/`"))
 
 
 if __name__ == "__main__":

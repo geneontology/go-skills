@@ -227,7 +227,10 @@ are re-exported (steps 2–3) and pushed to the same branch.** Common ones:
 
 ## What "submitted", "merged" and "promoted" mean
 
-Tell the curator this when you hand over the PR:
+Hand over the PR link together with the model's link on dev, which opens the
+Visual Pathway Editor, never the graph editor:
+`http://noctua-dev.berkeleybop.org/workbench/noctua-visual-pathway-editor/?model_id=gomodel%3A<id>`.
+Tell the curator this as well:
 
 - **Draft PR open** — the work is **safe** in the drop box (this is the durable
   save) but it is parked: not queued for review, and it will not be merged

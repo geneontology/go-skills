@@ -107,5 +107,27 @@ class ModelLinkTests(unittest.TestCase):
         self.assertFalse(GRAPH_EDITOR_LINK.search("a path that begins `/editor/graph/`"))
 
 
+GITHUB_MODEL_FILE = re.compile(
+    r"githubusercontent\.com/geneontology/noctua-models/[^\s)\]>\"'`]*models/"
+    r"|github\.com/geneontology/noctua-models/(?:blob|raw)/[^\s)\]>\"'`]*models/"
+)
+
+
+class ProductionReadTests(unittest.TestCase):
+    def test_skill_text_does_not_read_models_from_github(self):
+        documents = sorted(SKILLS.rglob("*.md"))
+        self.assertTrue(documents, "No skill documents found")
+        for document in documents:
+            with self.subTest(document=str(document.relative_to(SKILLS))):
+                text = document.read_text(encoding="utf-8")
+                self.assertEqual(GITHUB_MODEL_FILE.findall(text), [])
+
+    def test_pattern_matches_a_github_model_file(self):
+        base = "https://raw.githubusercontent.com/geneontology/noctua-models/master"
+        self.assertTrue(GITHUB_MODEL_FILE.search(f"curl -sf -o model.ttl {base}/models/<id>.ttl"))
+        self.assertFalse(GITHUB_MODEL_FILE.search(f"curl -fsS {base}/sparql/check-disconnected-individuals.rq"))
+        self.assertFalse(GITHUB_MODEL_FILE.search("the `geneontology/noctua-models` repository on GitHub"))
+
+
 if __name__ == "__main__":
     unittest.main()

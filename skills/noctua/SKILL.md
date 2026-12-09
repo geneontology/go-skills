@@ -133,6 +133,25 @@ barista export-model --model 646ff70100002557 -f gocam-yaml
 
 This is the structured version
 
+## Reading a production model
+
+Production Noctua is read-only from here. To read a production model as it is
+now, use Noctua's download route; it needs no token:
+
+```sh
+curl -fsS -o <id>.ttl  "http://noctua.geneontology.org/download/gomodel:<id>/owl"    # Turtle, despite the name
+curl -fsS -o <id>.gpad "http://noctua.geneontology.org/download/gomodel:<id>/gpad"
+```
+
+Do not read a model's file from the `geneontology/noctua-models` repository on
+GitHub when its current state matters (a review, or a check of an edit the
+curator just made). That copy is committed every 5 minutes and GitHub serves
+raw files from a 5-minute cache, so it can be ten minutes behind, and the
+curator then gets a report on a version they have already changed. The
+repository is the place to search across models and to see when one last
+changed. To review a model, use the `gocam-review` skill, which fetches this
+way.
+
 ## Search and Browsing models
 
 Most recent 50:

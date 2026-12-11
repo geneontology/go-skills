@@ -33,9 +33,13 @@ must match the experiment in the cited figure, not the paper's overall conclusio
 
 ## The with/from field
 
-- Required for IC, IPI, IGI, ISS/ISO/ISA and IBA.
-- Left empty for IDA, IEP, TAS and NAS. An IDA with a `with/from` value is usually a
-  colocalisation inference mis-coded as a direct assay.
+- Whether a code requires, recommends, allows or forbids a `with/from` value is set in GO's
+  `eco-usage-constraints.yaml` (geneontology/go-site, `metadata/`). Do not answer from
+  memory: print the current rules with the `gocam-review` skill's script,
+  `uv run --quiet --script <gocam-review skill directory>/scripts/gocam_qc.py --rules`
+  (add a code, e.g. `--rules IPI`, for one code).
+- An IDA with a `with/from` value is usually a colocalisation inference mis-coded as a
+  direct assay.
 - Each value must be right for the fact it sits on: the IPI partner is the partner on
   that edge; one ortholog does not serve two different genes.
 
@@ -48,6 +52,7 @@ must match the experiment in the cited figure, not the paper's overall conclusio
     (e.g. `GO_REF:0000024`, not `GO_REF:24`). Pattern: `GO_REF:[0-9]{7}`.
 - Use the PMID when one exists, not a DOI.
 - One reference per evidence line; the same evidence line twice on one fact is a duplicate.
-- GO_REF:0000024 goes only with ISS-family codes; IBA goes only with GO_REF:0000033.
+- Which references a code may cite, GO_REFs included, is in the same file; the `--rules`
+  output lists them per code.
 - Cite the paper that shows the fact. A sentence such as "X does Y (Author et al.)" in
   paper P is a citation, not P's evidence: cite the original paper instead.

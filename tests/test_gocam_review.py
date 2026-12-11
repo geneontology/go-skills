@@ -1,11 +1,15 @@
 """gocam-review: the fetch script's id handling (no network) and the QC script
-on a fixture (a production model as served by Noctua on 2026-10-14), offline."""
+on a fixture (a production model as served by Noctua on 2026-10-14), offline.
+The evidence metadata is read from pinned copies of the two upstream files
+(tests/fixtures/gocam-review/metadata/README.md)."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills/gocam-review"
@@ -14,6 +18,7 @@ QC = SKILL / "scripts/gocam_qc.py"
 FIX = ROOT / "tests/fixtures/gocam-review"
 TTL = FIX / "ZFIN_ZDB-GENE-991207-22.ttl"
 GPAD = FIX / "ZFIN_ZDB-GENE-991207-22.gpad"
+META_DIR = FIX / "metadata"
 
 
 class FetchIdTests(unittest.TestCase):
@@ -87,10 +92,13 @@ m:a obo:RO_0002333 m:gp .
 """
 
 
-def analyse(ttl: str, sparql=True):
+META = gocam_qc.Metadata([META_DIR], offline=True)
+
+
+def analyse(ttl: str, sparql=True, meta=META):
     g = gocam_qc.Graph(); g.parse(data=ttl, format="turtle")
     f = gocam_qc.Findings()
-    out = gocam_qc.analyse(g, gocam_qc.Terms(offline=True), f, FIX / "sparql" if sparql else None)
+    out = gocam_qc.analyse(g, gocam_qc.Terms(offline=True), f, FIX / "sparql" if sparql else None, meta)
     return out, f
 
 
@@ -210,6 +218,148 @@ m:a obo:BFO_0000050 m:bp .
             self.assertNotIn("m:a", r.stdout)
 
 
+def evidence_on(subject: str, *evidence: str) -> str:
+    """A part-of fact from an activity to a process, carrying the given evidence individuals."""
+    return ("m:bp a owl:NamedIndividual, obo:GO_0007155 .\n"
+            f"{subject} obo:BFO_0000050 m:bp .\n"
+            f"[ a owl:Axiom ; owl:annotatedSource {subject} ; owl:annotatedProperty obo:BFO_0000050 ; "
+            f"owl:annotatedTarget m:bp ; lego:evidence {' , '.join(evidence)} ] .\n")
+
+
+class EvidenceMetadataTests(unittest.TestCase):
+    """Codes from ECO's mapping, with/from and reference rules from go-site's constraints."""
+
+    def msgs(self, ttl, sev=None, meta=META):
+        out, f = analyse(ttl, sparql=False, meta=meta)
+        return [x["message"] for x in f.items if sev is None or x["severity"] == sev]
+
+    def test_an_eco_class_below_a_default_takes_its_code_and_rule(self):
+        ttl = PREFIXES + 'm:e1 a owl:NamedIndividual, obo:ECO_0007719 ; dc:source "PMID:2" ; lego:evidence-with "UniProtKB:P1" .\n' + evidence_on("m:a", "m:e1")
+        out, f = analyse(ttl, sparql=False)
+        self.assertTrue(any("IDA PMID:2" in line for fl in out["facts"] for line in fl["evidence"]), out["facts"])
+        self.assertTrue(any("IDA and carries with/from" in x["message"] for x in f.by("warning")))
+
+    def test_with_presence_levels(self):
+        ttl = PREFIXES + """
+m:hgi a owl:NamedIndividual, obo:ECO_0007003 ; dc:source "PMID:2" .
+m:ism a owl:NamedIndividual, obo:ECO_0000255 ; dc:source "GO_REF:0000030" .
+m:hda a owl:NamedIndividual, obo:ECO_0007005 ; dc:source "PMID:3" ; lego:evidence-with "UniProtKB:P1" .
+m:imp a owl:NamedIndividual, obo:ECO_0000315 ; dc:source "PMID:4" .
+""" + evidence_on("m:a", "m:hgi", "m:ism", "m:hda", "m:imp")
+        w = " | ".join(self.msgs(ttl, "warning"))
+        self.assertIn("HGI with no with/from", w)                      # mandatory
+        self.assertIn("HDA and carries with/from", w)                  # disallowed
+        self.assertNotIn("ISM", w); self.assertNotIn("IMP", w)         # recommended, optional
+        self.assertIn("ISM with no with/from value (recommended for ISM)", " | ".join(self.msgs(ttl, "note")))
+
+    def test_ipi_needs_a_with_unless_the_enabler_is_a_complex(self):
+        ipi = 'a owl:NamedIndividual, obo:ECO_0000353 ; dc:source "PMID:2" .\n'
+        gene = PREFIXES + "m:e1 " + ipi + evidence_on("m:a", "m:e1")
+        self.assertIn("IPI with no with/from", " | ".join(self.msgs(gene, "warning")))
+        cx = PREFIXES + ("m:cx a owl:NamedIndividual, <http://identifiers.org/complexportal/CPX-1> .\n"
+                         "m:b obo:RO_0002333 m:cx .\nm:e1 " + ipi + evidence_on("m:b", "m:e1"))
+        self.assertNotIn("IPI", " | ".join(self.msgs(cx)))
+        none = PREFIXES + "m:e1 " + ipi + evidence_on("m:b", "m:e1")      # b has no enabler: the condition cannot be evaluated
+        self.assertIn("db_object_type eq 'complex'", " | ".join(self.msgs(none, "info")))
+        self.assertNotIn("IPI with no with/from", " | ".join(self.msgs(none)))
+
+    def test_ikr_needs_a_with_only_on_a_go_ref(self):
+        ttl = PREFIXES + """
+m:k1 a owl:NamedIndividual, obo:ECO_0000320 ; dc:source "GO_REF:0000033" .
+m:k2 a owl:NamedIndividual, obo:ECO_0000320 ; dc:source "PMID:2" .
+""" + evidence_on("m:a", "m:k1", "m:k2")
+        w = self.msgs(ttl, "warning")
+        self.assertEqual(len([m for m in w if "IKR with no with/from" in m]), 1, w)
+        self.assertTrue(any("evidence k1 is IKR" in m for m in w), w)
+
+    def test_references_a_code_allows(self):
+        ttl = PREFIXES + """
+m:ic a owl:NamedIndividual, obo:ECO_0000305 ; dc:source "GO_REF:0000024" ; lego:evidence-with "GO:0005634" .
+m:isa a owl:NamedIndividual, obo:ECO_0000247 ; dc:source "GO_REF:0000024" ; lego:evidence-with "UniProtKB:P1" .
+m:nd a owl:NamedIndividual, obo:ECO_0000307 ; dc:source "PMID:2" .
+m:doi a owl:NamedIndividual, obo:ECO_0000315 ; dc:source "DOI:10.1/x" .
+""" + evidence_on("m:a", "m:ic", "m:isa", "m:nd", "m:doi")
+        mism = [m for m in self.msgs(ttl) if "recipe mismatch" in m]
+        self.assertEqual(len(mism), 2, mism)
+        self.assertTrue(any("evidence isa: GO_REF:0000024 is not a reference GO allows for ISA" in m for m in mism), mism)
+        self.assertTrue(any("evidence nd: PMID:2 is not a reference GO allows for ND" in m for m in mism), mism)
+
+    def test_an_eco_class_with_its_own_entry_takes_that_rule_not_its_codes_default(self):
+        # ECO:0005610 is ISS with its own entry (GO_REF:0000114 only); the default ISS entry allows a PMID.
+        ttl = PREFIXES + """
+m:own a owl:NamedIndividual, obo:ECO_0005610 ; dc:source "PMID:2" ; lego:evidence-with "UniProtKB:P1" .
+m:def a owl:NamedIndividual, obo:ECO_0000250 ; dc:source "PMID:2" ; lego:evidence-with "UniProtKB:P1" .
+""" + evidence_on("m:a", "m:own", "m:def")
+        mism = [m for m in self.msgs(ttl) if "recipe mismatch" in m]
+        self.assertEqual(len(mism), 1, mism)
+        self.assertIn("evidence own: PMID:2 is not a reference GO allows for ISS (allowed: GO_REF:0000114$", mism[0])
+
+    def test_disagreements_between_the_two_files_are_reported(self):
+        # Present in the pinned go-site copy (geneontology/go-site#2803).
+        self.assertTrue(any("ECO:0005544" in p and "IS0" in p and "ISO" in p for p in META.problems), META.problems)
+        self.assertEqual(META.code("ECO:0005544"), "ISO")
+
+    def test_without_metadata_the_checks_are_reported_as_not_done(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}):
+            meta = gocam_qc.Metadata([], offline=True)
+        self.assertEqual(meta.eco_code, {}); self.assertEqual(meta.rules, {})
+        ttl = PREFIXES + 'm:e1 a owl:NamedIndividual, obo:ECO_0000305 ; dc:source "PMID:2" .\n' + evidence_on("m:a", "m:e1")
+        out, f = analyse(ttl, sparql=False, meta=meta)
+        self.assertTrue(any("could not be read" in x["message"] and "NOT checked" in x["message"] for x in f.by("warning")))
+        self.assertFalse(any("with no with/from" in x["message"] for x in f.items))
+        self.assertEqual([s["origin"] for s in out["metadata"]["sources"]], [None, None])
+
+    def test_a_fetch_is_cached_and_a_failed_fetch_uses_the_cache(self):
+        by_url = {url: (META_DIR / name).read_text() for name, url in gocam_qc.META_FILES.values()}
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}):
+            with mock.patch.object(gocam_qc, "fetch_text", side_effect=by_url.__getitem__) as fetch:
+                first = gocam_qc.Metadata([], offline=False)
+                again = gocam_qc.Metadata([], offline=False)          # within the hour: no second fetch
+                self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(first.code("ECO:0007719"), "IDA")
+            self.assertEqual([s["origin"] for s in first.sources], [url for _, url in gocam_qc.META_FILES.values()])
+            self.assertTrue(all("fetched" in s["origin"] for s in again.sources), again.sources)
+            cache = Path(d) / "gocam-review" / "metadata"
+            for name, _ in gocam_qc.META_FILES.values():
+                os.utime(cache / name, (0, 0))
+            with mock.patch.object(gocam_qc, "fetch_text", side_effect=OSError("no network")):
+                stale = gocam_qc.Metadata([], offline=False)
+            self.assertEqual(stale.rules.keys(), first.rules.keys())
+            self.assertTrue(all("not refreshed" in s["origin"] for s in stale.sources), stale.sources)
+            self.assertTrue(any("no network" in p for p in stale.problems), stale.problems)
+
+    def test_a_file_that_is_not_the_expected_one_is_passed_over_and_never_cached(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as c, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": c}):
+            (Path(d) / "eco-usage-constraints.yaml").write_text("eco_usage_constraints: nothing here\n")
+            meta = gocam_qc.Metadata([Path(d), META_DIR], offline=True)
+            self.assertEqual(meta.rules.keys(), META.rules.keys())
+            self.assertTrue(any(d in p and "eco_usage_constraints" in p for p in meta.problems), meta.problems)
+            with mock.patch.object(gocam_qc, "fetch_text", return_value="<html>not the file</html>"):
+                bad = gocam_qc.Metadata([], offline=False)
+            self.assertEqual(bad.eco_code, {}); self.assertEqual(bad.rules, {})
+            self.assertFalse((Path(c) / "gocam-review" / "metadata").exists())
+
+    def test_the_mapping_is_read_in_either_column_order(self):
+        rows = [f"ECO:{i:07d}\tIDA\t" for i in range(1, 101)] + [f"I{chr(65 + i)}A\tECO:{900 + i:07d}\tDefault" for i in range(10)]
+        (eco_code, default_eco), problems = gocam_qc.parse_eco_mapping("# header\n" + "\n".join(rows) + "\nnot a row\n")
+        self.assertEqual(eco_code["ECO:0000001"], "IDA")
+        self.assertEqual(default_eco["IAA"], "ECO:0000900")
+        self.assertEqual(len(problems), 1)
+
+    def test_rules_option_prints_the_rules(self):
+        def rules(*args):
+            return subprocess.run([sys.executable, str(QC), "--rules", *args, "--offline", "--metadata-dir", str(META_DIR)],
+                                  capture_output=True, text=True)
+        one = rules("ipi")
+        self.assertEqual(one.returncode, 0, one.stderr)
+        self.assertIn("IPI  ECO:0000353 (default for IPI)", one.stdout)
+        self.assertIn("optional when db_object_type eq 'complex', otherwise mandatory", one.stdout)
+        self.assertNotIn("ECO:0000314", one.stdout)
+        every = rules()
+        self.assertIn("IBD  ECO:0000319 (default for IBD)", every.stdout)
+        self.assertIn("references: GO_REF:0000033$", every.stdout)
+
+
 class OnlineLikeTerms(gocam_qc.Terms):
     """A stand-in for OLS: namespaces and an obsolete term, without network."""
 
@@ -233,7 +383,7 @@ class OnlineLikeTerms(gocam_qc.Terms):
 def analyse_online_like(ttl):
     g = gocam_qc.Graph(); g.parse(data=ttl, format="turtle")
     f = gocam_qc.Findings()
-    out = gocam_qc.analyse(g, OnlineLikeTerms(), f, None)
+    out = gocam_qc.analyse(g, OnlineLikeTerms(), f, None, META)
     return out, f
 
 
@@ -280,7 +430,7 @@ m:a obo:BFO_0000050 m:bp .
 """
         out, f = analyse(ttl, sparql=False)
         w = " | ".join(self.msgs(f, "warning"))
-        self.assertIn("IBA without GO_REF:0000033", w)
+        self.assertIn("PMID:9 is not a reference GO allows for IBA", w)
         self.assertIn("single-activity model", w)
 
     def test_title_and_comment_notes(self):
@@ -336,7 +486,7 @@ class QcTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             js = Path(d) / "qc.json"; md = Path(d) / "qc.md"
             r = self.run_qc(str(TTL), "--gpad", str(GPAD), "--offline", "--sparql-dir", str(FIX / "sparql"),
-                            "--json", str(js), "--markdown", str(md))
+                            "--metadata-dir", str(META_DIR), "--json", str(js), "--markdown", str(md))
             self.assertEqual(r.returncode, 0, r.stderr)
             out = json.loads(js.read_text())
             self.assertEqual(out["model"]["id"], "ZFIN_ZDB-GENE-991207-22")
@@ -358,6 +508,10 @@ class QcTests(unittest.TestCase):
             text = md.read_text()
             self.assertIn("ZFIN:ZDB-GENE-991207-22", text)   # the enabler as a CURIE, not an identifiers.org IRI
             self.assertIn("read-only", text)
+            self.assertIn("## Evidence metadata", text)
+            self.assertEqual([s["file"] for s in out["metadata"]["sources"]],
+                             ["gaf-eco-mapping-derived.txt", "eco-usage-constraints.yaml"])
+            self.assertTrue(all(str(META_DIR) in s["origin"] for s in out["metadata"]["sources"]))
 
     def test_not_turtle(self):
         with tempfile.TemporaryDirectory() as d:

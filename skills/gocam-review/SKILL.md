@@ -89,7 +89,12 @@ location, inputs and outputs, every fact with its evidence lines (`CODE
 reference with:...`), the references with the facts each supports, the
 with/from values, the terms with labels, obsolescence and GO subsets, and the
 flags by severity. Term lookups use the OLS API (cached); add `--offline`
-only without network, and say so in the report. If the header shows "Derived
+only without network, and say so in the report. The GO code of each ECO class
+and the with/from and reference rules per code are not in the script: it
+reads ECO's `gaf-eco-mapping-derived.txt` and go-site's
+`eco-usage-constraints.yaml`, and the "Evidence metadata" section of `qc.md`
+names the copies used. If a file is NOT AVAILABLE there, those checks were
+not done: say so in the report. If the header shows "Derived
 from", fetch the parent the same way (it is written as `$R/<parent id>.ttl`)
 and diff:
 

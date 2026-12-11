@@ -53,14 +53,17 @@ what the review adds:
 - Code against the experiment: read the cited figure, not the abstract or the
   paper's conclusion.
 - IEP on a fact whose term is not a biological process. **[flag]** `with: IEP`
-- `with` present or absent as the code requires. **[flag]** `with`
+- `with` present or absent as GO's rule for the code says (mandatory,
+  recommended, disallowed, or depending on a condition), from go-site's
+  `eco-usage-constraints.yaml`. **[flag]** `with`
 - Circular `with`: an IC citing the term it supports, or an ISS citing the gene
   being annotated. An IC from the activity's own MF (e.g. MF → occurs in nucleus)
   is legitimate if that MF has its own evidence; check that it does.
   **[flag]** `with: circular`
 - Copy-paste `with`: one value repeated on facts where it cannot be right. Use
   the with/from inventory in `qc.md`.
-- Recipe mismatch between GO_REF and code. **[flag]** `with: recipe`
+- A PMID or GO_REF that the same file does not allow for the code (recipe
+  mismatch). **[flag]** `with: recipe`
 - Reference form and duplicate evidence lines. **[flag]** `evidence`.
 - A bare DOI when a PMID exists is moderate (`gocam-review` rated it a blocker, `gocam-qc`
   hygiene).

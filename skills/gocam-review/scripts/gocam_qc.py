@@ -1,12 +1,13 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["rdflib>=7.0", "requests>=2.31"]
+# dependencies = ["rdflib>=7.0", "requests>=2.31", "pyyaml>=6.0"]
 # ///
 """gocam_qc.py — structural quality checks on a GO-CAM model's Turtle, read-only.
 
 usage: gocam_qc.py MODEL.ttl [--gpad FILE] [--offline] [--sparql-dir DIR]
-                   [--json OUT.json] [--markdown OUT.md]
+                   [--metadata-dir DIR] [--json OUT.json] [--markdown OUT.md]
+       gocam_qc.py --rules [CODE]
 
 Input is the Turtle that Noctua serves at /download/<id>/owl (the native Minerva
 form: individuals typed with ontology classes, facts between individuals, each
@@ -26,6 +27,13 @@ single Turtle file):
   - ontology terms: existence, label, namespace, obsolete flag and GO subsets
     (gocheck_do_not_annotate, gocheck_obsoletion_candidate) via the OLS4 API,
     cached under ~/.cache/gocam-review; skipped with --offline
+  - evidence: the GO code of each ECO class, with/from present or absent as the
+    code requires, and references the code allows. The codes come from ECO's
+    gaf-eco-mapping-derived.txt and the rules from go-site's
+    eco-usage-constraints.yaml; this script holds no copy of either. Each file
+    is read from --metadata-dir or GO_METADATA_PATH when one holds it, else
+    fetched (cached for an hour), else taken from the cache; with --offline
+    nothing is fetched. --rules prints the rules, for all codes or one.
   - the GPAD export, if given: row count, model-state, NOT qualifiers
 
 Exit status: 0 when the file parsed, whatever the findings; 2 on a bad argument
@@ -35,10 +43,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -86,20 +96,6 @@ MF_ROOT = "GO:0003674"
 BIOLINK_TAXON = URIRef("https://w3id.org/biolink/vocab/in_taxon")
 PROV_DERIVED = URIRef("http://www.w3.org/ns/prov#wasDerivedFrom")
 
-# GO evidence codes (ECO -> GO code), and the with/from rules curators apply:
-# codes that need a with value, and codes that must not carry one.
-ECO_CODE = {
-    "ECO:0000269": "EXP", "ECO:0000314": "IDA", "ECO:0000315": "IMP", "ECO:0000316": "IGI", "ECO:0000353": "IPI",
-    "ECO:0000270": "IEP", "ECO:0000305": "IC", "ECO:0000250": "ISS", "ECO:0000266": "ISO", "ECO:0000247": "ISA",
-    "ECO:0000255": "ISM", "ECO:0000318": "IBA", "ECO:0000320": "IKR", "ECO:0000321": "IRD", "ECO:0000317": "IGC",
-    "ECO:0000245": "RCA", "ECO:0000304": "TAS", "ECO:0000303": "NAS", "ECO:0000307": "ND", "ECO:0000501": "IEA",
-    "ECO:0007005": "HDA", "ECO:0007001": "HMP", "ECO:0007003": "HGI", "ECO:0007007": "HEP", "ECO:0006056": "HTP",
-}
-WITH_REQUIRED = {"IC", "IPI", "IGI", "ISS", "ISO", "ISA", "ISM", "IBA", "IKR", "IRD"}
-WITH_FORBIDDEN = {"IDA", "IEP", "TAS", "NAS", "ND"}
-SIMILARITY = {"ISS", "ISO", "ISA", "ISM"}
-GOREF_CODES = {"GO_REF:0000024": SIMILARITY, "GO_REF:0000033": {"IBA"}, "GO_REF:0000015": {"ND"},
-               "GO_REF:0000002": {"IEA"}, "GO_REF:0000003": {"IEA"}, "GO_REF:0000004": {"IEA"}, "GO_REF:0000107": {"IEA"}}
 REF_RE = re.compile(r"^(PMID:\d+|GO_REF:\d{7}|DOI:10\.\S+|doi:10\.\S+|Reactome:R-[A-Z]{3}-\d+|ISBN:[0-9Xx-]+|[A-Z][A-Za-z]+:[A-Za-z0-9._-]+)$")
 # A MOD prefix implies a species; a mismatch with the model's taxon is worth a look.
 MOD_TAXON = {"ZFIN": "NCBITaxon:7955", "MGI": "NCBITaxon:10090", "RGD": "NCBITaxon:10116", "FB": "NCBITaxon:7227",
@@ -209,6 +205,210 @@ class Terms:
             pass
 
 
+# ---------------------------------------------------------------- evidence metadata
+META_FILES = {
+    "mapping": ("gaf-eco-mapping-derived.txt",
+                "http://purl.obolibrary.org/obo/eco/gaf-eco-mapping-derived.txt"),
+    "constraints": ("eco-usage-constraints.yaml",
+                    "https://raw.githubusercontent.com/geneontology/go-site/master/metadata/eco-usage-constraints.yaml"),
+}
+WITH_PRESENCE = ("mandatory", "optional", "disallowed", "recommended")
+ECO_ID_RE = re.compile(r"ECO:\d{7}")
+GO_CODE_RE = re.compile(r"[A-Z]{2,3}")
+CACHE_MAX_AGE = 3600   # seconds a fetched copy is used before it is fetched again
+
+
+def fetch_text(url: str) -> str:
+    import requests
+    r = requests.get(url, timeout=20)
+    r.raise_for_status()
+    if len(r.content) > 5_000_000:
+        raise ValueError(f"{len(r.content)} bytes: larger than this file can be")
+    return r.text
+
+
+def parse_eco_mapping(text: str):
+    """((ECO id -> GO code, GO code -> its default ECO id), problems) from gaf-eco-mapping-derived.txt."""
+    eco_code, default_eco, problems = {}, {}, []
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        cols = [c.strip() for c in line.split("\t")]
+        # The file's header gives the columns as code, ECO id; its rows have the ECO id first.
+        eco = next((c for c in cols[:2] if ECO_ID_RE.fullmatch(c)), None)
+        code = next((c for c in cols[:2] if GO_CODE_RE.fullmatch(c)), None)
+        if not eco or not code:
+            problems.append(f"line not understood: {line[:60]!r}")
+            continue
+        eco_code[eco] = code
+        if len(cols) > 2 and cols[2] == "Default":
+            default_eco[code] = eco
+    if len(eco_code) < 100 or len(default_eco) < 10:
+        raise ValueError(f"{len(eco_code)} mappings, {len(default_eco)} defaults: not the expected file")
+    return (eco_code, default_eco), problems
+
+
+def parse_constraints(text: str):
+    """(ECO id -> usage rule, problems) from go-site's eco-usage-constraints.yaml."""
+    import yaml
+    data = yaml.safe_load(text)
+    entries = data.get("eco_usage_constraints") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("no eco_usage_constraints list")
+    rules, problems = {}, []
+    for ent in entries:
+        eco = ent.get("eco_id") if isinstance(ent, dict) else None
+        if not (isinstance(eco, str) and ECO_ID_RE.fullmatch(eco)):
+            problems.append(f"entry without a usable eco_id: {str(ent)[:60]}")
+            continue
+        presence = ent.get("with_presence")
+        cond = ent.get("with_presence_condition")
+        cond = cond if isinstance(cond, dict) else {}
+        ref = ent.get("allowed_reference")
+        ref = ref.strip() if isinstance(ref, str) else None
+        rule = {"eco_id": eco, "go_evidence": ent.get("go_evidence"), "with_presence": presence,
+                "condition": None, "when_true": None, "when_false": None, "allowed_reference": ref or None}
+        if presence == "conditional":
+            rule.update(condition=cond.get("condition"), when_true=cond.get("when_true"), when_false=cond.get("when_false"))
+            ok = isinstance(rule["condition"], str) and rule["when_true"] in WITH_PRESENCE and rule["when_false"] in WITH_PRESENCE
+        else:
+            ok = presence in WITH_PRESENCE
+        if not ok:
+            problems.append(f"{eco}: with_presence {presence!r} not understood; no with/from rule is applied for it")
+            rule["with_presence"] = None
+        if rule["allowed_reference"]:
+            try:
+                re.compile(rule["allowed_reference"])
+            except re.error as e:
+                problems.append(f"{eco}: allowed_reference is not a usable pattern ({e}); no reference rule is applied for it")
+                rule["allowed_reference"] = None
+        rules[eco] = rule
+    if len(rules) < 10:
+        raise ValueError(f"{len(rules)} usable entries: not the expected file")
+    return rules, problems
+
+
+class Metadata:
+    """GO evidence codes and their usage rules, from the files ECO and go-site maintain.
+
+    Each file comes from the first given directory that holds a usable copy, else
+    from a fetch (kept in the cache), else from the cache. A file that cannot be
+    had leaves its checks undone, and the report says so.
+    """
+
+    def __init__(self, dirs: list[Path], offline: bool):
+        self.dirs = dirs
+        self.offline = offline
+        self.cache_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "gocam-review" / "metadata"
+        self.sources: list[dict] = []
+        self.problems: list[str] = []
+        self.eco_code, self.default_eco = self._load("mapping", parse_eco_mapping) or ({}, {})
+        self.rules: dict[str, dict] = self._load("constraints", parse_constraints) or {}
+        for eco, r in sorted(self.rules.items()):
+            ours = self.eco_code.get(eco)
+            if r["go_evidence"] and ours and r["go_evidence"] != ours:
+                self.problems.append(f"{eco}: go-site gives the code {r['go_evidence']}, ECO gives {ours}; ECO's is used")
+
+    def _candidates(self, name: str, url: str):
+        for d in self.dirs:
+            if (d / name).is_file():
+                yield "dir", str(d / name), (d / name).read_text
+        cache = self.cache_dir / name
+        stamp = dt.datetime.fromtimestamp(cache.stat().st_mtime).strftime("%Y-%m-%d %H:%M") if cache.is_file() else None
+        fresh = cache.is_file() and time.time() - cache.stat().st_mtime < CACHE_MAX_AGE
+        if fresh:
+            yield "cache", f"{url} (fetched {stamp})", cache.read_text
+        if not self.offline:
+            yield "fetch", url, lambda: fetch_text(url)
+        if cache.is_file() and not fresh:
+            yield "cache", f"{url} (fetched {stamp}, not refreshed)", cache.read_text
+
+    def _load(self, kind: str, parse):
+        name, url = META_FILES[kind]
+        for how, origin, read in self._candidates(name, url):
+            try:
+                text = read()
+                value, problems = parse(text)
+            except Exception as e:  # unreadable, unreachable or not the expected file: try the next copy
+                self.problems.append(f"{name} from {origin}: {e.__class__.__name__}: {e}")
+                continue
+            if how == "fetch":
+                try:
+                    self.cache_dir.mkdir(parents=True, exist_ok=True)
+                    (self.cache_dir / name).write_text(text)
+                except Exception:
+                    pass
+            self.problems += [f"{name}: {p}" for p in problems]
+            self.sources.append({"file": name, "origin": origin, "sha256": hashlib.sha256(text.encode()).hexdigest()[:12]})
+            return value
+        self.sources.append({"file": name, "origin": None, "sha256": None})
+        return None
+
+    def code(self, eco: str) -> str | None:
+        return self.eco_code.get(eco)
+
+    def rule(self, eco: str) -> dict | None:
+        """The rule for this ECO class: its own entry, else the entry of its code's default ECO class."""
+        if not self.eco_code:
+            return None
+        if eco in self.rules:
+            return self.rules[eco]
+        return self.rules.get(self.default_eco.get(self.eco_code.get(eco)))
+
+    def with_presence(self, rule: dict, sources: list[str], complex_enabler: bool | None):
+        """(the with/from requirement that applies, a condition that could not be evaluated)."""
+        if rule["with_presence"] != "conditional":
+            return rule["with_presence"], None
+        cond = rule["condition"]
+        m = re.fullmatch(r"reference matches '(.+)'", cond)
+        if m:
+            try:
+                hit = any(re.search(m.group(1), s) for s in sources)
+            except re.error:
+                return None, cond
+            return (rule["when_true"] if hit else rule["when_false"]), None
+        if cond == "db_object_type eq 'complex'" and complex_enabler is not None:
+            return (rule["when_true"] if complex_enabler else rule["when_false"]), None
+        return None, cond
+
+    def reference_allowed(self, rule: dict, src: str) -> bool | None:
+        """False for a PMID or GO_REF the rule does not allow; None when the rule does not say."""
+        pattern = rule["allowed_reference"]
+        if not pattern or not re.match(r"(PMID|GO_REF):", src):
+            return None
+        return re.fullmatch(pattern, src) is not None
+
+    def summary(self) -> dict:
+        return {"sources": self.sources, "problems": self.problems}
+
+
+def rules_text(meta: Metadata, code: str | None) -> str:
+    L = ["GO evidence codes: with/from and references, per ECO class.", ""]
+    for s in meta.sources:
+        L.append(f"source: {s['file']}: " + (f"{s['origin']} (sha256 {s['sha256']})" if s["origin"] else "NOT AVAILABLE"))
+    L.append("")
+    rows = []
+    for eco, r in meta.rules.items():
+        c = meta.code(eco) or r["go_evidence"] or "?"
+        if code and c != code:
+            continue
+        presence = r["with_presence"] or "(not understood)"
+        if presence == "conditional":
+            presence = f"{r['when_true']} when {r['condition']}, otherwise {r['when_false']}"
+        rows.append((c, meta.default_eco.get(c) != eco, eco, presence, r["allowed_reference"] or "(not restricted)"))
+    for c, not_default, eco, presence, refs in sorted(rows):
+        L.append(f"{c}  {eco}{'' if not_default else ' (default for ' + c + ')'}")
+        L.append(f"    with/from: {presence}")
+        L.append(f"    references: {refs}")
+    if not rows:
+        L.append(f"no rule found for {code}" if code else "no rules available")
+    L.append("")
+    L.append(f"An ECO class not listed takes the rule of its code's default class ({len(meta.eco_code)} ECO classes map to a code).")
+    for p in meta.problems:
+        L.append(f"problem: {p}")
+    return "\n".join(L)
+
+
 # ---------------------------------------------------------------- the model
 def load(path: Path) -> Graph:
     g = Graph()
@@ -216,7 +416,7 @@ def load(path: Path) -> Graph:
     return g
 
 
-def analyse(g: Graph, terms: Terms, f: Findings, sparql_dir: Path | None) -> dict:
+def analyse(g: Graph, terms: Terms, f: Findings, sparql_dir: Path | None, meta: Metadata) -> dict:
     out: dict = {}
     # --- header
     onts = list(g.subjects(RDF.type, OWL.Ontology))
@@ -286,6 +486,23 @@ def analyse(g: Graph, terms: Terms, f: Findings, sparql_dir: Path | None) -> dic
                       "contributors": sorted({str(c) for ax in axs for c in g.objects(ax, DC.contributor)}),
                       "dates": sorted({str(c) for ax in axs for c in g.objects(ax, DC.date)})})
     out["fact_count"] = len(facts)
+    enabled = defaultdict(list)
+    ev_facts = defaultdict(list)
+    for fa in facts:
+        if fa["p"] == "RO:0002333":
+            enabled[fa["s"]].append(fa["o"])
+        for e in fa["evidence"]:
+            ev_facts[e].append(fa)
+
+    def complex_enabler(e):
+        """Whether the evidence sits on an activity enabled by a complex; None when it has no enabler."""
+        ens = set()
+        for fa in ev_facts.get(e, []):
+            ens.update(enabled.get(fa["s"], []))
+            if fa["p"] == "RO:0002333":
+                ens.add(fa["o"])
+        kinds = {t.split(":")[0] for x in ens for t in types.get(x, [])}
+        return bool(kinds & {"ComplexPortal", "GO"}) if kinds else None
 
     # evidence individuals: ECO class + sources + with
     evidence = {}
@@ -293,7 +510,8 @@ def analyse(g: Graph, terms: Terms, f: Findings, sparql_dir: Path | None) -> dic
         ev_types = [t for t in types.get(e, []) if t.startswith("ECO:")]
         sources = sorted({str(x) for x in g.objects(e, DC.source)})
         withs = sorted({w.strip() for x in g.objects(e, LEGO["evidence-with"]) for w in re.split(r"[,|]", str(x)) if w.strip()})
-        code = ECO_CODE.get(ev_types[0]) if ev_types else None
+        code = meta.code(ev_types[0]) if ev_types else None
+        rule = meta.rule(ev_types[0]) if ev_types else None
         evidence[e] = {"eco": ev_types[0] if ev_types else None, "eco_all": ev_types, "code": code, "sources": sources, "with": withs}
         if not ev_types:
             f.add("error", "evidence", f"evidence individual {short(e)} has no ECO class")
@@ -306,27 +524,32 @@ def analyse(g: Graph, terms: Terms, f: Findings, sparql_dir: Path | None) -> dic
                 f.add("warning", "evidence", f"evidence {short(e)} cites a bare DOI ({src}); use the PMID when one exists")
         if len(sources) > 1:
             f.add("minor", "evidence", f"evidence {short(e)} carries {len(sources)} references on one evidence line")
-        if code in WITH_REQUIRED and not withs:
-            f.add("warning", "with", f"evidence {short(e)} is {code} with no with/from value ({code} needs one)")
-        if code in WITH_FORBIDDEN and withs:
-            f.add("warning", "with", f"evidence {short(e)} is {code} and carries with/from {withs}; {code} takes none (a colocalisation or inference mis-coded as a direct assay?)")
-        for src in sources:
-            allowed = GOREF_CODES.get(src)
-            if allowed and code and code not in allowed:
-                f.add("warning", "with", f"evidence {short(e)}: {src} is the reference for {'/'.join(sorted(allowed))}, not {code} (recipe mismatch)")
-        if code == "IBA" and "GO_REF:0000033" not in sources:
-            f.add("warning", "with", f"evidence {short(e)} is IBA without GO_REF:0000033 (recipe mismatch)")
+        if rule:
+            presence, unevaluated = meta.with_presence(rule, sources, complex_enabler(e))
+            if unevaluated:
+                f.add("info", "with", f"evidence {short(e)} is {code}: whether it needs a with/from value depends on \"{unevaluated}\", which was not evaluated; check it by hand")
+            if presence == "mandatory" and not withs:
+                f.add("warning", "with", f"evidence {short(e)} is {code} with no with/from value ({code} needs one)")
+            elif presence == "recommended" and not withs:
+                f.add("note", "with", f"evidence {short(e)} is {code} with no with/from value (recommended for {code})")
+            elif presence == "disallowed" and withs:
+                f.add("warning", "with", f"evidence {short(e)} is {code} and carries with/from {withs}; {code} takes none"
+                      + (" (a colocalisation or inference mis-coded as a direct assay?)" if code == "IDA" else ""))
+            for src in sources:
+                if meta.reference_allowed(rule, src) is False:
+                    f.add("warning", "with", f"evidence {short(e)}: {src} is not a reference GO allows for {code} (allowed: {rule['allowed_reference']}; recipe mismatch)")
         if code == "ND":
             f.add("note", "evidence", f"evidence {short(e)} is ND (no data) on a GO-CAM fact; worth a question")
         if not sources:
             f.add("warning", "evidence", f"evidence {short(e)} ({ev_types[0] if ev_types else '?'}) cites no source (dc:source)")
     out["evidence_count"] = len(evidence)
+    if not meta.eco_code:
+        f.add("warning", "evidence", "ECO's evidence code mapping could not be read: evidence codes, with/from values and reference rules were NOT checked")
+    elif not meta.rules:
+        f.add("warning", "with", "go-site's evidence constraints could not be read: with/from values and reference rules were NOT checked")
+    out["metadata"] = meta.summary()
 
     # --- activities: subject of enabled_by, or typed with the MF root
-    enabled = defaultdict(list)
-    for fa in facts:
-        if fa["p"] == "RO:0002333":
-            enabled[fa["s"]].append(fa["o"])
     activities = set(enabled)
     for i in inds:
         if MF_ROOT in types[i]:
@@ -594,6 +817,12 @@ def markdown(out: dict, f: Findings, gpad: dict | None, src: Path, env: str) -> 
     if gpad:
         L.append(f"- GPAD export: {gpad['rows']} rows, model-state {', '.join(gpad['model_states']) or '?'}, NOT qualifiers {gpad['not_qualifiers']}")
     L.append("")
+    L.append("## Evidence metadata")
+    for s in out["metadata"]["sources"]:
+        L.append(f"- `{s['file']}`: " + (f"{s['origin']} (sha256 {s['sha256']})" if s["origin"] else "NOT AVAILABLE"))
+    for p in out["metadata"]["problems"]:
+        L.append(f"- problem: {p}")
+    L.append("")
     L.append("## Findings")
     for sev in ("error", "warning", "minor", "note", "info"):
         items = f.by(sev)
@@ -667,15 +896,26 @@ def markdown(out: dict, f: Findings, gpad: dict | None, src: Path, env: str) -> 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("ttl", type=Path)
+    ap.add_argument("ttl", type=Path, nargs="?")
     ap.add_argument("--gpad", type=Path)
     ap.add_argument("--offline", action="store_true", help="no OLS lookups")
     ap.add_argument("--sparql-dir", type=Path, help="directory of noctua-models *.rq queries to run as well")
+    ap.add_argument("--metadata-dir", type=Path, action="append", default=[], metavar="DIR",
+                    help="directory holding eco-usage-constraints.yaml or gaf-eco-mapping-derived.txt, used before any fetch (repeatable; GO_METADATA_PATH adds more)")
+    ap.add_argument("--rules", nargs="?", const="", metavar="CODE",
+                    help="print GO's with/from and reference rules, for all evidence codes or one, and exit")
     ap.add_argument("--json", type=Path, help="write the machine-readable result here")
     ap.add_argument("--markdown", type=Path, help="write the report here (default: stdout)")
     ap.add_argument("--env", choices=("production", "dev"), default="production", help="which Noctua the file came from (for the link in the report)")
     ap.add_argument("--facts-only", action="store_true", help="print one sorted line per fact without node handles, for diffing two versions or a parent model")
     a = ap.parse_args(argv)
+    dirs = a.metadata_dir + [Path(d) for d in os.environ.get("GO_METADATA_PATH", "").split(os.pathsep) if d]
+    if a.rules is not None:
+        meta = Metadata(dirs, offline=a.offline)
+        print(rules_text(meta, a.rules.upper() or None))
+        return 0 if meta.rules else 1
+    if a.ttl is None:
+        ap.error("MODEL.ttl is required unless --rules is given")
     if not a.ttl.is_file():
         print(f"no such file: {a.ttl}", file=sys.stderr); return 2
     try:
@@ -684,7 +924,7 @@ def main(argv=None) -> int:
         print(f"{a.ttl} does not parse as Turtle: {e}", file=sys.stderr); return 2
     f = Findings()
     terms = Terms(offline=a.offline)
-    out = analyse(g, terms, f, a.sparql_dir)
+    out = analyse(g, terms, f, a.sparql_dir, Metadata(dirs, offline=a.offline))
     terms.save()
     gpad = read_gpad(a.gpad, f) if a.gpad and a.gpad.is_file() else None
     out["gpad"] = gpad

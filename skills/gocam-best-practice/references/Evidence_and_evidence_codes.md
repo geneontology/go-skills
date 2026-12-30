@@ -38,6 +38,9 @@ must match the experiment in the cited figure, not the paper's overall conclusio
   colocalisation inference mis-coded as a direct assay.
 - Each value must be right for the fact it sits on: the IPI partner is the partner on
   that edge; one ortholog does not serve two different genes.
+- Several ids go in **one** `with` value, separated by ` | ` (e.g.
+  `PomBase:SPAC926.04c | PomBase:SPBC1604.17c`). Separate `with` values on one
+  evidence individual fail server validation (at most one is allowed).
 
 ## References
 

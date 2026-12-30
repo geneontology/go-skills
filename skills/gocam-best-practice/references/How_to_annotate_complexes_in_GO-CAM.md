@@ -39,24 +39,42 @@ In this case, the protein complex is the enabler, represented by the GO ID for t
 E.g.: Ragulator complex (GO:0071986): Ragulator is composed of the membrane anchor subunit LAMTOR1, LAMTOR2, LAMTOR3, LAMTOR4 and LAMTOR5. In this example LAMTOR1 activity is known (protein-membrane adaptor activity) but the protein that carries the guanyl-nucleotide exchange factor activity is not known, therefore we use the complex ID from GO in this case. See [example model](http://noctua.geneontology.org/workbench/noctua-visual-pathway-editor/?model_id=gomodel%3A6a4c244800001895).
 
 ## 3. **The activity is shared by multiple subunits** (aka "emerging function"):
-This case represents functions that none of the subunits is capable of accomplishing physiologically on its own, or cases in which the active site and/or the ligand or cofactor binding sites are shared between multiple subunits (see the ['membrane attack complex' example](http://noctua.geneontology.org/workbench/noctua-visual-pathway-editor/?model_id=gomodel%3A6a4c244800002109)). In this case, the GO complex term is the enabler and individual subunits are captured with the 'has part' (BFO:0000051) relation.
+This case represents functions that none of the subunits is capable of accomplishing physiologically on its own, or cases in which the active site and/or the ligand or cofactor binding sites are shared between multiple subunits (see the ['membrane attack complex' example](http://noctua.geneontology.org/workbench/noctua-visual-pathway-editor/?model_id=gomodel%3A6a4c244800002109)). In this case, the GO complex term is the enabler and individual subunits are captured with 'has active component' (RO:0019005) or 'has accessory component' (RO:0019006).
 
-### Guideline: the GO complex enables the activity and `has part` its subunits
+### Guideline: the GO complex enables the activity; link subunits as active or accessory components
 
 **Rule.** In the *emerging-function* pattern, the GO protein-complex term is the
 enabler of the molecular function, and each contributing subunit gene product is
-attached to the complex individual with a `has part` (BFO:0000051) relation.
+attached to the complex individual with one of:
+
+| Relation | Use when the subunit |
+|---|---|
+| `has active component` (RO:0019005) | carries out the activity, alone or shared with other subunits |
+| `has accessory component` (RO:0019006) | is needed for the activity but does not carry it out |
+
+**Do not use `has part` (BFO:0000051) from a complex to its subunits.** It was
+retired for this purpose in December 2026
+([noctua#1133](https://github.com/geneontology/noctua/issues/1133)). The Visual
+Pathway Editor hides such subunits and counts each one, and its link, as an
+error, although the server's own validation still accepts them.
+
+**If the evidence does not show whether a subunit is active or accessory, leave
+it out** and use the complex alone as the enabler (case 2). The choice matters:
+an active component is meant to be exported as `contributes to` the function, an
+accessory component is not.
 
 **Rationale.** No single subunit can carry out the activity on its own — the
 active site and/or the ligand/cofactor-binding sites are distributed across
 subunits — so the activity is a property of the assembled complex, not of any
-one member. `has part` records which gene products make up that complex.
+one member. The component relations record which gene products make up that
+complex and what each one does for the activity.
 
 **How to build it.**
 
 - Enabler:   `molecular_function —[enabled by]→ complex_term`
-- Subunits:  `complex_term —[has part]→ subunit_gene_product`  (one per subunit)
+- Subunits that carry out the activity:  `complex_term —[has active component]→ subunit_gene_product`
+- Subunits that are only required for it: `complex_term —[has accessory component]→ subunit_gene_product`
 
 **Contrast with Case 1.** In Case 1 the *gene product* is the enabler and is
-`part of` the complex; here the *complex* is the enabler and `has part` its
+`part of` the complex; here the *complex* is the enabler and points to its
 subunits. The relation direction is reversed because the enabler is different.

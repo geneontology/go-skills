@@ -69,6 +69,7 @@ REL = {
     "RO:0012005": "is small molecule activator of", "RO:0012006": "is small molecule inhibitor of",
     "RO:0002333": "enabled by", "RO:0002327": "enables",
     "BFO:0000050": "part of", "BFO:0000066": "occurs in", "BFO:0000051": "has part",
+    "RO:0019005": "has active component", "RO:0019006": "has accessory component",
     "RO:0002233": "has input", "RO:0002234": "has output", "RO:0004009": "has primary input", "RO:0004008": "has primary output",
     "RO:0001025": "located in", "RO:0002092": "happens during", "RO:0002490": "existence overlaps", "RO:0002491": "existence starts and ends during",
     "RO:0002331": "involved in", "RO:0002296": "results in development of", "RO:0002297": "results in formation of anatomical entity", "RO:0002298": "results in morphogenesis of",

@@ -355,4 +355,25 @@ barista add-fact-evidence --model <model-id> \
 - Use variable names (via `--assign`) for readability when building complex models
 - Production models with state="production" are protected against accidental deletion
 - Always add evidence to support facts in models
+- To give several with/from ids, pass one quoted value:
+  `--with "PomBase:SPAC926.04c | PomBase:SPBC1604.17c"`. Repeating `--with` in
+  noctua-py releases without the fix writes separate values, which fail validation
+- Subunits of a complex: `RO:0019005` (has active component) or `RO:0019006` (has
+  accessory component), not `BFO:0000051` (has part). Older releases of
+  `barista add-protein-complex` write `has part`; use `add-individual` and
+  `add-fact` there
+- **After building or editing, check the server's validation.** Reading the model
+  back shows that the facts exist, not that they are valid. Request the model with
+  the reasoner on; `None` or no violations is the expected result:
+
+  ```sh
+  payload='[{"entity":"model","operation":"get","arguments":{"model-id":"gomodel:<id>"}}]'
+  curl -s -X POST "http://barista-dev.berkeleybop.org/api/minerva_public_dev/m3Batch" \
+    --data-urlencode "intention=query" --data-urlencode "use-reasoner=true" \
+    --data-urlencode "requests=$payload" \
+    | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["data"].get("validation-results"), indent=1))'
+  ```
+
+  The Visual Pathway Editor also counts nodes and links it cannot place in an
+  activity, which this check does not report
 

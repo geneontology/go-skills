@@ -46,7 +46,8 @@ The following table shows how various individuals can be connected to provide co
 | Molecular Function to Temporal Phase | happens during | Links a Molecular Function to a biological phase or stage, e.g. M phase or L1 larval stage when it occurs. |
 | Biological Process to Biological Process | part of | Links a Biological Process to another Biological Process, e.g. MAPK cascade part of a receptor signaling pathway or a receptor signaling pathway part of a development process, of which it is an integral part. |
 | Anatomical Entity to Anatomical Entity | part of | Links anatomical entities to one another to refine the location of the entity, e.g. a nucleus may be part of an intestinal epithelial cell. |
-| Protein Containing Complex to Gene Product | has part | Links protein containing complexes to the genes or gene products that are members of that complex. |
+| Protein Containing Complex to Gene Product | has active component (RO:0019005) | Links a complex to a subunit that carries out the complex's activity. |
+| Protein Containing Complex to Gene Product | has accessory component (RO:0019006) | Links a complex to a subunit that the activity needs but that does not carry it out. Do not use 'has part' for either; see How_to_annotate_complexes_in_GO-CAM.md. |
 
 #### Input Specification
 
